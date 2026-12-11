@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Ether</title>
+<style>
+body {
+  background: #080e0b;
+  color: #73ffaa;
+  font-family: monospace;
+  padding: 16px;
+  margin: 0;
+}
+h1 {
+  letter-spacing: 4px;
+  font-size: 28px;
+}
+canvas {
+  width: 100%;
+  height: 160px;
+  background: #101c15;
+  border: 1px solid #315a40;
+  border-radius: 8px;
+}
+button {
+  background: #14291c;
+  color: #73ffaa;
+  border: 1px solid #73ffaa;
+  padding: 14px;
+  margin: 4px 0;
+  width: 100%;
+  border-radius: 8px;
+  font-size: 16px;
+}
+.panel {
+  border: 1px solid #315a40;
+  padding: 14px;
+  margin-top: 14px;
+  border-radius: 8px;
+}
+small {
+  color: #9aafa1;
+}
+</style>
+</head>
+<body>
+
+<h1>PROJECT ETHER</h1>
+<p>Experimental Acoustic Analyzer</p>
+
+<button onclick="start('mic')">START MICROPHONE</button>
+<button onclick="start('noise')">RANDOM NOISE CONTROL</button>
+<button onclick="start('test')">440 Hz TEST SIGNAL</button>
+<button onclick="stop()">STOP ANALYSIS</button>
+
+<div class="panel">
+  Status: <span id="status">Standby</span>
+</div>
+
+<h3>Live Waveform</h3>
+<canvas id="wave" width="640" height="200"></canvas>
+
+<h3>Frequency Spectrum</h3>
+<canvas id="spectrum" width="640" height="200"></canvas>
+
+<div class="panel">
+  <p>Peak frequency: <span id="freq">--</span> Hz</p>
+  <p>Signal level: <span id="level">--</span> dBFS</p>
+  <p>Frequency stability: <span id="pattern">--</span></p>
+</div>
+
+<small>
+  Audio is processed locally. Frequency patterns do not
+  establish the presence of an intentional or supernatural message.
+</small>
+
+<script>
+let audio, analyser, stream, source, frame;
+let history = [];
+let session = 0;
+
+const status = document.getElementById("status");
+
+async function start(mode) {
+  stop();
+  const current = session;
+
+  try {
+    audio = new (window.AudioContext ||
+      window.webkitAudioContext)();
+
+    await audio.resume();
+
+    analyser = audio.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0.7;
+
+    if (mode === "mic") {
+      const input = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
+      });
+
+      if (current !== session) {
+        input.getTracks().forEach(t => t.stop());
+        return;
+      }
+
+      stream = input;
+      source = audio.createMediaStreamSource(stream);
+
+    } else if (mode === "noise") {
+      const buffer = audio.createBuffer(
+        1, audio.sampleRate * 5, audio.sampleRate
+      );
+      const data = buffer.getChannelData(0);
+
+      for (let i = 0; i < data.length; i++) {
+        data[i] = (Math.random() * 2 - 1) * 0.2;
+      }
+
+      source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+      source.start();
+
+    } else {
+      source = audio.createOscillator();
+      source.frequency.value = 440;
+      source.start();
+    }
+
+    source.connect(analyser);
+
+    // Silent output keeps analysis active without feedback.
+    const silent = audio.createGain();
+    silent.gain.value = 0;
+    analyser.connect(silent);
+    silent.connect(audio.destination);
+
+    status.textContent = mode === "mic"
+      ? "Microphone active"
+      : mode === "noise"
+      ? "Random noise control"
+      : "Known 440 Hz test";
+
+    draw();
+
+  } catch (error) {
+    stop();
+    status.textContent = error.message;
+  }
+}
+
+function draw() {
+  if (!analyser) return;
+
+  const wave = document.getElementById("wave");
+  const spectrum = document.getElementById("spectrum");
+  const w = wave.getContext("2d");
+  const s = spectrum.getContext("2d");
+
+  const samples = new Float32Array(analyser.fftSize);
+  const bins = new Float32Array(analyser.frequencyBinCount);
+
+  analyser.getFloatTimeDomainData(samples);
+  analyser.getFloatFrequencyData(bins);
+
+  w.fillStyle = "#101c15";
+  w.fillRect(0, 0, wave.width, wave.height);
+  w.strokeStyle = "#73ffaa";
+  w.lineWidth = 2;
+  w.beginPath();
+
+  let energy = 0;
+
+  for (let i = 0; i < samples.length; i++) {
+    const x = i / (samples.length - 1) * wave.width;
+    const y = (1 - samples[i]) * wave.height / 2;
+
+    energy += samples[i] * samples[i];
+
+    if (i === 0) w.moveTo(x, y);
+    else w.lineTo(x, y);
+  }
+
+  w.stroke();
+
+  const rms = Math.sqrt(energy / samples.length);
+  const db = 20 * Math.log10(Math.max(rms, 0.000001));
+
+  document.getElementById("level").textContent =
+    db.toFixed(1);
+
+  s.fillStyle = "#101c15";
+  s.fillRect(0, 0, spectrum.width, spectrum.height);
+
+  const resolution = audio.sampleRate / analyser.fftSize;
+  const limit = Math.min(
+    bins.length, Math.floor(8000 / resolution)
+  );
+
+  let peak = 1;
+
+  for (let i = 1; i < limit; i++) {
+    if (bins[i] > bins[peak]) peak = i;
+
+    const height = Math.max(
+      0, Math.min(1, (bins[i] + 100) / 100)
+    ) * spectrum.height;
+
+    s.fillStyle = "#73ffaa";
+    s.fillRect(
+      i / limit * spectrum.width,
+      spectrum.height - height,
+      Math.max(1, spectrum.width / limit),
+      height
+    );
+  }
+
+  const frequency = Math.round(peak * resolution);
+
+  document.getElementById("freq").textContent =
+    db > -75 ? frequency : "--";
+
+  if (db > -75) {
+    history.push(frequency);
+    if (history.length > 120) history.shift();
+  } else {
+    history = [];
+  }
+
+  const stable = history.filter(
+    f => Math.abs(f - frequency) < 25
+  ).length / Math.max(1, history.length);
+
+  document.getElementById("pattern").textContent =
+    history.length < 60 ? "Collecting samples" :
+    stable > 0.8 ? "Stable frequency peak" :
+    "Variable frequencies";
+
+  frame = requestAnimationFrame(draw);
+}
+
+function stop() {
+  session++;
+  cancelAnimationFrame(frame);
+
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+  }
+
+  if (source) {
+    try { source.stop(); } catch (e) {}
+    source.disconnect();
+  }
+
+  if (audio) audio.close().catch(() => {});
+
+  audio = null;
+  analyser = null;
+  source = null;
+  stream = null;
+  history = [];
+
+  status.textContent = "Standby";
+  document.getElementById("freq").textContent = "--";
+  document.getElementById("level").textContent = "--";
+  document.getElementById("pattern").textContent = "--";
+}
+</script>
+</body>
+</html>
